@@ -11,7 +11,9 @@ This script brings the project's five notebooks together:
 Add --plot FILE.png to either command to save a chart. The settings below are
 the defaults; the command-line options override some of them for a single run.
 
-Requires: pip install numpy soundfile matplotlib
+Reads MP3, M4A, WAV and FLAC files.
+
+Requires: pip install numpy soundfile matplotlib av
 """
 
 from __future__ import annotations
@@ -21,8 +23,12 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from matplotlib.figure import Figure
 
 # --- Settings ---------------------------------------------------------------
 
@@ -87,6 +93,31 @@ class NoteEvent:
     notes: tuple[Note, ...]
 
 
+def is_m4a(path: str | Path) -> bool:
+    """M4A files need their own decoder, because soundfile can't open them."""
+    return Path(path).suffix.lower() == ".m4a"
+
+
+def read_samples(path: str | Path) -> np.ndarray:
+    """Decode an audio file into an array with one column per channel."""
+    if is_m4a(path):
+        import av
+
+        with av.open(str(path)) as container:
+            to_float = av.AudioResampler(format="fltp")
+            blocks = [
+                block.to_ndarray()
+                for frame in container.decode(audio=0)
+                for block in to_float.resample(frame)
+            ]
+        return np.concatenate(blocks, axis=1).T
+
+    import soundfile
+
+    samples, _ = soundfile.read(str(path), always_2d=True)
+    return samples
+
+
 class Signal:
     """A single-channel sound: its samples and how many there are per second."""
 
@@ -101,6 +132,12 @@ class Signal:
     @staticmethod
     def detect_sample_rate(path: str | Path) -> int:
         """Read the sample rate, in Hz, from an audio file's header."""
+        if is_m4a(path):
+            import av
+
+            with av.open(str(path)) as container:
+                return container.streams.audio[0].rate
+
         import soundfile
 
         return soundfile.info(str(path)).samplerate
@@ -114,23 +151,18 @@ class Signal:
         channel: int = CHANNEL,
     ) -> Signal:
         """Load one channel of an audio file, or just a section of it."""
-        import soundfile
-
         if not Path(path).is_file():
             raise FileNotFoundError(f"No such file: {path}")
         sample_rate = cls.detect_sample_rate(path)
-        length = soundfile.info(str(path)).duration
+        samples = read_samples(path)
+        length = len(samples) / sample_rate
         if not 0 <= start < length:
             raise ValueError(f"Start must be between 0 and {length:.1f} seconds")
-        samples, _ = soundfile.read(
-            str(path),
-            start=round(start * sample_rate),
-            frames=-1 if duration is None else round(duration * sample_rate),
-            always_2d=True,
-        )
+        begin = round(start * sample_rate)
+        end = None if duration is None else begin + round(duration * sample_rate)
         if channel >= samples.shape[1]:
             raise ValueError(f"{path} has no channel {channel}")
-        return cls(samples[:, channel], sample_rate)
+        return cls(samples[begin:end, channel], sample_rate)
 
     @classmethod
     def from_tones(
@@ -291,7 +323,7 @@ class NoteExtractor:
 
 
 class Plotter:
-    """Save charts of signals and spectra as image files."""
+    """Draw charts of signals and spectra, returned as matplotlib figures."""
 
     LINE = "#257de0"
     TEXT = "#191919"
@@ -299,8 +331,8 @@ class Plotter:
     GRID = "#e6e6e6"
 
     def components(
-        self, signal: Signal, parts: dict[str, Signal], path: str | Path, seconds: float
-    ) -> None:
+        self, signal: Signal, parts: dict[str, Signal], seconds: float
+    ) -> Figure:
         """Draw a signal above the components recovered from it."""
         rows = {"Original": signal, **parts}
         figure, axes = self._figure(len(rows), height=1.6 * len(rows), sharex=True)
@@ -309,11 +341,11 @@ class Plotter:
             axis.plot(row.time[shown], row.samples[shown], color=self.LINE, lw=1.5)
             self._style(axis, title)
         axes[-1].set_xlabel("Time (seconds)", color=self.MUTED)
-        self._save(figure, path)
+        return figure
 
     def spectrum(
-        self, spectrum: Spectrum, peaks: Sequence[Peak], path: str | Path, title: str
-    ) -> None:
+        self, spectrum: Spectrum, peaks: Sequence[Peak], title: str
+    ) -> Figure:
         """Draw a spectrum with its strongest notes labelled."""
         figure, (axis,) = self._figure(1, height=4.5)
         scale = spectrum.amplitudes.max() or 1.0
@@ -343,19 +375,14 @@ class Plotter:
         axis.set_ylim(0, 1.12)
         axis.set_xlabel("Pitch", color=self.MUTED)
         axis.set_ylabel("Relative strength", color=self.MUTED)
-        self._save(figure, path)
+        return figure
 
     @staticmethod
     def _figure(rows: int, height: float, **options):
-        import matplotlib
+        from matplotlib.figure import Figure
 
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-
-        figure, axes = plt.subplots(
-            rows, figsize=(10, height), squeeze=False, layout="constrained", **options
-        )
-        return figure, axes[:, 0]
+        figure = Figure(figsize=(10, height), layout="constrained")
+        return figure, figure.subplots(rows, squeeze=False, **options)[:, 0]
 
     def _style(self, axis, title: str) -> None:
         axis.set_title(title, loc="left", color=self.TEXT, fontsize=11)
@@ -365,16 +392,13 @@ class Plotter:
         axis.spines[["top", "right", "left"]].set_visible(False)
         axis.spines["bottom"].set_color(self.GRID)
 
-    @staticmethod
-    def _save(figure, path: str | Path) -> None:
-        import matplotlib.pyplot as plt
-
-        figure.savefig(path, dpi=160)
-        plt.close(figure)
-        print(f"Saved {path}")
-
 
 # --- Commands ---------------------------------------------------------------
+
+
+def save(figure: Figure, path: str | Path) -> None:
+    figure.savefig(path, dpi=160)
+    print(f"Saved {path}")
 
 
 def frequencies(peaks: Sequence[Peak]) -> list[float]:
@@ -401,7 +425,7 @@ def run_demo(plot: str | None = None) -> None:
         parts = {
             f"{Note.from_frequency(f)} ({f:.1f} Hz)": chord.isolate(f) for f in tones
         }
-        Plotter().components(chord, parts, plot, seconds=0.05)
+        save(Plotter().components(chord, parts, seconds=0.05), plot)
 
 
 def run_analyze(args: argparse.Namespace) -> None:
@@ -425,12 +449,12 @@ def run_analyze(args: argparse.Namespace) -> None:
             range(len(slices)), key=lambda i: slices[i].spectrum.amplitudes.max()
         )
         moment = args.start + loudest * args.sample_size_ms / 1000
-        Plotter().spectrum(
+        figure = Plotter().spectrum(
             slices[loudest].spectrum,
             extractor.peaks_by_slice(signal)[loudest],
-            args.plot,
             title=f"Loudest slice, at {moment:.2f} s",
         )
+        save(figure, args.plot)
 
 
 def positive(kind: type):
@@ -456,7 +480,7 @@ def build_parser() -> argparse.ArgumentParser:
     demo.add_argument("--plot", metavar="PNG", help="save a chart of the chord")
 
     analyze = commands.add_parser("analyze", help="list the notes in an audio file")
-    analyze.add_argument("file", help="audio file, such as FLAC or WAV")
+    analyze.add_argument("file", help="MP3, M4A, WAV or FLAC file")
     analyze.add_argument("--start", type=float, default=0.0, help="start, in seconds")
     analyze.add_argument(
         "--duration", type=positive(float), help="seconds to read (default: all)"
