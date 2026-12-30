@@ -1,11 +1,11 @@
 """Find the musical notes in a sound using Fourier transforms.
 
-This script brings the project's five notebooks together:
+This script brings the project's original notebooks together:
 
     python music_fourier.py demo
         Mix known sine waves, then recover their frequencies.
 
-    python music_fourier.py analyze "tracks/05.Dos Gardenias.flac" --duration 10
+    python music_fourier.py analyze "tracks/Scale Study.mp3" --duration 10
         List the strongest notes in each short slice of a recording.
 
 Add --plot FILE.png to either command to save a chart. The settings below are

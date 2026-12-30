@@ -6,7 +6,7 @@ Find the musical notes in a sound using Fourier transforms.
 pip install numpy soundfile matplotlib av
 
 python music_fourier.py demo
-python music_fourier.py analyze "tracks/05.Dos Gardenias.flac" --start 20 --duration 10
+python music_fourier.py analyze "tracks/Scale Study.mp3" --start 20 --duration 10
 ```
 
 It reads MP3, M4A, WAV and FLAC files. `Scale Study.ipynb` walks through the same
