@@ -1,0 +1,60 @@
+# Builds the Music Fourier Transforms page and puts it in the portfolio repo's
+# music-fourier-transforms/ folder, which GitHub Pages serves at
+# portfolio.iesepulveda.com/music-fourier-transforms/.
+#
+# Needs the PORTFOLIO_DEPLOY_KEY secret: the private half of a deploy key
+# that has write access to the portfolio repo.
+name: Publish to portfolio
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: publish-to-portfolio
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: app
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Build
+        working-directory: app
+        run: |
+          npm ci
+          npm run build
+
+      - uses: actions/checkout@v7
+        with:
+          repository: ivan-sepulveda/portfolio
+          ref: main
+          ssh-key: ${{ secrets.PORTFOLIO_DEPLOY_KEY }}
+          path: portfolio
+
+      - name: Update the portfolio
+        run: |
+          rm -rf portfolio/music-fourier-transforms
+          cp -r app/dist portfolio/music-fourier-transforms
+          cd portfolio
+          git add -A music-fourier-transforms
+          if git diff --cached --quiet; then
+            echo "The built app hasn't changed, so there is nothing to publish."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Update Music Fourier Transforms from music-fourier-transforms@${GITHUB_SHA::7}"
+          git pull --rebase origin main
+          git push origin HEAD:main
