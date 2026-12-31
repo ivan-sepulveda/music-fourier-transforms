@@ -1,3 +1,11 @@
 __pycache__/
 .ipynb_checkpoints/
-videos/
+/videos/
+
+# page build
+node_modules/
+dist/
+
+# These recordings aren't in the repo; the videos made from them are.
+/tracks/Riff de Ascenso y Ca*da.*
+/tracks/Sing Our Team Back Home.*
